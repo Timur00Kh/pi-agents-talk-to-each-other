@@ -97,17 +97,60 @@ function controlDir(): string {
 }
 
 function controlFlagPath(agentId = AGENT_ID): string {
-  return path.join(controlDir(), `${agentId}.json`);
+  return assertContained(controlDir(), path.join(controlDir(), `${sanitizeAgentId(agentId)}.json`), "control flag");
+}
+
+const RESERVED_ROOM_NAMES = new Set(["control", "config.json"]);
+
+/**
+ * Assert that `candidate` resolves to a path strictly inside `root`.
+ *
+ * Defense in depth: every path built from caller-supplied input goes through
+ * here, so a future change to a sanitizer cannot silently reintroduce a
+ * traversal.
+ */
+function assertContained(root: string, candidate: string, label: string): string {
+  const resolvedRoot = path.resolve(root);
+  const resolved = path.resolve(candidate);
+  if (!resolved.startsWith(resolvedRoot + path.sep)) {
+    throw new Error(`Refusing to use ${label} path outside ${resolvedRoot}: ${resolved}`);
+  }
+  return resolved;
+}
+
+/**
+ * Agent ids are used as path segments (inbox dirs, agent record files, control
+ * flag files), so they must be validated strictly rather than rewritten: a
+ * rewritten id would silently address the wrong agent.
+ */
+function sanitizeAgentId(agentId: string): string {
+  const clean = agentId.trim();
+  if (!clean) throw new Error("Agent id is empty.");
+  if (!/^[A-Za-z0-9_.-]{1,128}$/.test(clean)) {
+    throw new Error(
+      `Invalid agent id ${JSON.stringify(agentId)}. Agent ids may only contain letters, numbers, dot, underscore or dash (max 128 chars). Use an id from room_list_agents.`,
+    );
+  }
+  if (/^\.+$/.test(clean)) {
+    throw new Error(`Invalid agent id ${JSON.stringify(agentId)}.`);
+  }
+  return clean;
 }
 
 function sanitizeRoomName(room: string): string {
-  const clean = room.trim().replace(/[^a-zA-Z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "");
+  const clean = room.trim().replace(/[^a-zA-Z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
   if (!clean) throw new Error("Room name is empty. Use letters, numbers, dot, underscore or dash.");
-  return clean.slice(0, 80);
+  if (/^\.+$/.test(clean)) {
+    throw new Error(`${JSON.stringify(room)} is not a valid room name.`);
+  }
+  if (RESERVED_ROOM_NAMES.has(clean.toLowerCase())) {
+    throw new Error(`'${clean}' is a reserved room name and cannot be used.`);
+  }
+  return clean;
 }
 
 function roomDir(room: string): string {
-  return path.join(roomsRoot(), sanitizeRoomName(room));
+  return assertContained(roomsRoot(), path.join(roomsRoot(), sanitizeRoomName(room)), "room");
 }
 
 function agentsDir(room: string): string {
@@ -115,7 +158,8 @@ function agentsDir(room: string): string {
 }
 
 function inboxDir(room: string, agentId = AGENT_ID): string {
-  return path.join(roomDir(room), "inbox", agentId);
+  const dir = roomDir(room);
+  return assertContained(dir, path.join(dir, "inbox", sanitizeAgentId(agentId)), "inbox");
 }
 
 function ensureRoom(room: string): void {
@@ -236,7 +280,8 @@ function contextInfo(ctx: ExtensionContext): { tokens?: number; percent?: number
 }
 
 function agentFile(room: string, agentId = AGENT_ID): string {
-  return path.join(agentsDir(room), `${agentId}.json`);
+  const dir = agentsDir(room);
+  return assertContained(dir, path.join(dir, `${sanitizeAgentId(agentId)}.json`), "agent record");
 }
 
 function currentRecord(ctx: ExtensionContext, statusOverride?: AgentStatus): AgentRecord | undefined {
@@ -369,9 +414,6 @@ function createControlMessage(
 
 function connectToRoom(roomInput: string, ctx: ExtensionContext, setDefault: boolean): string {
   const room = sanitizeRoomName(roomInput);
-  if (room === "control") {
-    throw new Error("'control' is a reserved room name and cannot be used.");
-  }
   if (state.room && state.room !== room) disconnect(ctx, true, false);
 
   state.room = room;
