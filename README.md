@@ -241,7 +241,9 @@ Message files are deleted after delivery. `agents/*.json`, `control/*.json`, and
 
 - This is local-machine coordination only; it does not authenticate senders.
 - Any Pi process that can write to `~/.pi/agent/rooms/<room>` can send messages.
-- `room_control_agent` is gated by a per-agent control flag, but the flag file is not cryptographically protected.
+- `room_control_agent` is gated by a per-agent control flag, enforced by both the sender and the receiver. The flag file is not cryptographically protected, so this is not a boundary against a local attacker who can already write to the rooms directory — treat it as a guardrail against mistakes, not an authorization system.
+- Messages received from other agents are injected as user messages. They are fenced and labelled as untrusted data, but a peer agent that has ingested hostile content can still attempt to influence agents it can message. Only share a room with agents you would trust to prompt you directly.
+- Agent ids and room names are validated before being used as filesystem paths; session-file reads are constrained to the pi agent directory.
 - Tool argument previews are masked/truncated, but do not treat room debug files as a secure audit log.
 - The extension never reads `.env` files or credentials by itself.
 
