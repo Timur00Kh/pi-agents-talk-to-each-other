@@ -498,6 +498,28 @@ function controlRequired(): void {
   }
 }
 
+/**
+ * Receiver-side authorization for control messages.
+ *
+ * Requires the sender to be a live agent in this room AND to hold the control
+ * flag. This is not a security boundary against a local attacker — the flag
+ * file is not authenticated, as documented in the README — but it makes
+ * `/room control on` mean what the docs say it means, and it stops a stale or
+ * misdirected message from resetting an unrelated session.
+ */
+function senderMayControl(room: string, from: string | undefined): boolean {
+  if (!from || from === AGENT_ID) return false;
+  try {
+    sanitizeAgentId(from);
+    const record = readJson<AgentRecord>(agentFile(room, from));
+    if (!record || record.room !== room) return false;
+    if (Date.now() - record.lastSeen > ACTIVE_TTL_MS) return false;
+    return readControlFlag(from);
+  } catch {
+    return false; // invalid or hostile agent id
+  }
+}
+
 async function processInbox(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
   if (!state.room) return;
   const dir = inboxDir(state.room);
@@ -549,6 +571,29 @@ async function processInbox(pi: ExtensionAPI, ctx: ExtensionContext): Promise<vo
     }
 
     if (message.kind === "control") {
+      // The sender-side controlRequired() check in room_control_agent only
+      // constrains a cooperating agent. Anything able to write into this
+      // inbox can fabricate a control message, so the receiver must
+      // independently verify that the sender holds control permission.
+      if (!senderMayControl(state.room, message.from)) {
+        appendJsonLine(path.join(roomDir(state.room), "events.jsonl"), {
+          type: "control_rejected",
+          room: state.room,
+          id: message.id,
+          from: message.from,
+          action: message.action,
+          reason: "sender does not have control permission",
+          at: Date.now(),
+        });
+        if (ctx.hasUI) {
+          ctx.ui.notify?.(
+            `Rejected room control '${message.action}' from ${message.from}: sender does not have control enabled.`,
+            "warning",
+          );
+        }
+        continue;
+      }
+
       if (message.action === "abort") {
         ctx.abort();
         if (ctx.hasUI) ctx.ui.notify?.(`Room control abort from ${message.from} (${message.id})`, "warning");
