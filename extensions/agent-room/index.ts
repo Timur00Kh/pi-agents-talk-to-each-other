@@ -703,9 +703,32 @@ function formatEntryForHistory(entry: SessionEntry, maxChars = 500): string | nu
   return null;
 }
 
+/**
+ * `sessionFile` is self-reported in an unauthenticated agent record, so it is
+ * attacker-controlled input to fs.readFileSync. Without this check,
+ * room_read_agent_history / room_summarize_agent could be pointed at any file
+ * the user can read (~/.ssh/id_rsa, .env, ...) and would surface its contents
+ * into the model's context.
+ *
+ * Constrain reads to real files under the pi agent directory, resolving
+ * symlinks so a symlinked session file cannot be used to escape.
+ */
+function validateSessionFile(sessionFile: string): string | undefined {
+  try {
+    const real = fs.realpathSync(sessionFile);
+    const root = fs.realpathSync(getAgentDir());
+    if (!real.startsWith(root + path.sep)) return undefined;
+    if (!fs.statSync(real).isFile()) return undefined;
+    return real;
+  } catch {
+    return undefined;
+  }
+}
+
 function getTargetSessionFile(room: string, targetAgentId: string): string | undefined {
   const record = readJson<AgentRecord>(agentFile(room, targetAgentId));
-  return record?.sessionFile;
+  if (!record?.sessionFile) return undefined;
+  return validateSessionFile(record.sessionFile);
 }
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
@@ -1392,7 +1415,7 @@ export default function (pi: ExtensionAPI) {
       const sessionFile = getTargetSessionFile(room, params.to);
       if (!sessionFile) {
         return {
-          content: [{ type: "text", text: `Agent ${params.to} has no session file (possibly in-memory or offline).` }],
+          content: [{ type: "text", text: `Agent ${params.to} has no readable session file (possibly in-memory, offline, or reporting a session path outside the pi agent directory).` }],
           details: { room, target: params.to, error: "no_session_file" },
           isError: true,
         };
@@ -1447,7 +1470,7 @@ export default function (pi: ExtensionAPI) {
       const sessionFile = getTargetSessionFile(room, params.to);
       if (!sessionFile) {
         return {
-          content: [{ type: "text", text: `Agent ${params.to} has no session file (possibly in-memory or offline).` }],
+          content: [{ type: "text", text: `Agent ${params.to} has no readable session file (possibly in-memory, offline, or reporting a session path outside the pi agent directory).` }],
           details: { room, target: params.to, error: "no_session_file" },
           isError: true,
         };
